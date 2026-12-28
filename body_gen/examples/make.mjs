@@ -32,15 +32,17 @@ export async function load(wasm, data) {
   const library = lend(new Uint8Array(data), (at) => c.body_gen_load(at, data.byteLength));
   if (!library) throw failed();
 
-  /** items has the form { height_cm: 165 }; triangles is 70000, 140000 or 0 (original mesh, not reduced) */
-  function build(items = {}, triangles = 70000) {
+  /** items has the form { height_cm: 165 }; triangles is "light", "standard" or "original" */
+  function build(items = {}, triangles = "light") {
+    const fine = { original: 0, light: 1, standard: 2 };
+    if (!Object.hasOwn(fine, triangles)) throw new Error(`triangles must be light, standard or original (the value given is ${triangles})`);
     const params = c.body_gen_params_new();
     let model = 0;
     try {
       for (const [name, value] of Object.entries(items)) {
         if (text(name, (at) => c.body_gen_set(params, at, value))) throw failed();
       }
-      model = c.body_gen_build(library, params, triangles);
+      model = c.body_gen_build(library, params, fine[triangles]);
       if (!model) throw failed();
     } finally {
       c.body_gen_params_free(params);

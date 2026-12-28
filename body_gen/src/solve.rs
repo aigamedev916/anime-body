@@ -42,6 +42,8 @@ const FREE: [usize; 5] = [index("waist"), index("hip"), index("thigh"), index("c
 
 /// Limits of the amount that changes only the breast swell. The excess is matched by ribcage thickness
 const BREAST_LIMITS: (f64, f64) = (-1.0, 1.65);
+/// The upper limit is lower on a narrower ribcage, by this times its girth: the breasts lie closer together there, and with narrow shoulders they went 1.4 mm into each other (0.7 mm with 0.3, 0.1 with 0.6)
+const BREAST_BY_RIB: f64 = 1.0;
 /// Up to this amount of breast swell, the second movement is used. Beyond it, the third is added
 const LARGER: f64 = 1.23;
 /// Amount added to the breast swell for a fat body (`fat` is 1). For people whose breasts are already at the limit, only `FAT_BREAST_LARGE` is added (more makes a deep crease under the breasts)
@@ -54,6 +56,18 @@ const FAT_SHORT: f64 = 0.7;
 const SHORT: f64 = 0.218;
 const BROAD: f64 = 0.2;
 const THICK: f64 = 0.15;
+
+/// Girth of the upper arms and of the ribcage, per girth of the calves and of the waist. In the builds of that author the arms do not follow the thighs or the neck, and the breasts are a form of their own that leaves the ribs alone
+const UPPER_ARM_BY_CALF: f64 = 1.07;
+/// The upper arms of the slimmest and the largest of those builds. Beyond them nothing is known, so the arms stay there; thicker ones also fold more at a bent elbow
+const UPPER_ARM_LIMITS: (f64, f64) = (-0.192, 0.041);
+const RIB_BY_WAIST: f64 = 0.95;
+/// How far the hip joints move apart (m each) per girth of the hips, less per girth of the thighs. The hips take the joint 0.021 along by themselves, which is already subtracted. In the builds of that author it is 0.161 and 0.077; with those, larger hips and thighs looked too wide for the upper body, so these were chosen by eye: the hips grow to the back instead
+const SPREAD_BY_HIP: f64 = 0.10;
+const SPREAD_BY_THIGH: f64 = 0.03;
+/// How far they stay apart at least, per girth of the thighs, and at most (m). Both were chosen by the folds and creases at the ends of the ranges: of 0, 0.025, 0.05 and 0.075 the least creases at rest came with 0.05 (closer joints crease the skin between and beside the thighs), and from 10 to 18 mm the upper limit makes little difference; 10 keeps large hips from growing to the sides
+const SPREAD_LEAST_BY_THIGH: f64 = 0.05;
+const SPREAD_MOST: f64 = 0.010;
 
 /// Sets the amounts determined by torso shortening, waist and thigh thickness and fullness
 fn set_round(a: &mut Amounts) {
@@ -158,7 +172,7 @@ impl Solver {
 
     /// Movement amounts
     pub fn solve(&self, want: &Ratios) -> Result<Amounts, Error> {
-        let [bust, waist, hip, thigh, calf, neck] = want.girths.map(|r| r - 1.0);
+        let [_, waist, hip, thigh, calf, _] = want.girths.map(|r| r - 1.0);
         let mut a = [0.0; AMOUNTS];
         // The head size does not change. Hands and feet only change size, by the same ratio as height
         a[FOOT] = want.height - 1.0;
@@ -170,15 +184,14 @@ impl Solver {
         let det = top.moves[LEG] * crotch.moves[TRUNK] - top.moves[TRUNK] * crotch.moves[LEG];
         a[LEG] = (up * crotch.moves[TRUNK] - top.moves[TRUNK] * middle) / det;
         a[TRUNK] = (top.moves[LEG] * middle - up * crotch.moves[LEG]) / det;
-        // Places not specified also move a little to follow nearby specified ones. The ratios are simple values chosen for this library (not derived from body measurements)
-        // Upper arm is the average of how much thigh, calf and neck thicken
-        a[UPPER_ARM] = (thigh + calf + neck) / 3.0;
-        // Hip joint spacing widens by enough to keep the thighs from colliding, plus how much more the hips thicken than the thighs (m, limited to 18mm)
-        a[SPREAD] = (0.05 * thigh + 0.1 * (hip - thigh).max(0.0)).min(0.018);
-        // Ribcage is the average of how much bust and waist thicken
-        let rib = 0.5 * (bust + waist);
+        // Places not specified follow the specified ones as in the slim, medium and large builds that the author of SiroinoSotai drew
+        a[UPPER_ARM] = (UPPER_ARM_BY_CALF * calf).clamp(UPPER_ARM_LIMITS.0, UPPER_ARM_LIMITS.1);
+        // Hip joint spacing (m): the joint stays in the middle of the thigh
+        a[SPREAD] = (SPREAD_BY_HIP * hip - SPREAD_BY_THIGH * thigh).max(SPREAD_LEAST_BY_THIGH * thigh).min(SPREAD_MOST);
+        let rib = RIB_BY_WAIST * waist;
         let spread = a[SPREAD];
 
+        let largest = BREAST_LIMITS.1 * (1.0 + BREAST_BY_RIB * rib.min(0.0));
         let flesh = want.fat * (1.0 + FAT_SHORT * a[TRUNK].min(0.0));
 
         let mut put = |s: &Six, fat: f64| {
@@ -186,8 +199,8 @@ impl Solver {
             for (&m, &v) in FREE.iter().zip(&s[1..]) {
                 a[m] = v;
             }
-            let breast = s[0].clamp(BREAST_LIMITS.0, BREAST_LIMITS.1);
-            let large = (breast / BREAST_LIMITS.1).max(0.0);
+            let breast = s[0].clamp(BREAST_LIMITS.0, largest);
+            let large = (breast / largest).max(0.0);
             set_breast(&mut a, breast + (FAT_BREAST + (FAT_BREAST_LARGE - FAT_BREAST) * large) * fat);
             a[RIB] = rib + self.slope[0][0] / self.rib[0] * (s[0] - breast);
             set_round(&mut a);

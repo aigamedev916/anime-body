@@ -149,10 +149,10 @@ function surface(file, t, bytes, vrm) {
   const skins = json.meshes.flatMap((m) => m.primitives).slice(0, 2);
   expect(skins.every((p) => ('_SHADE' in p.attributes) === !vrm) && shade < 1e-6, `${name}: the shadow direction table ${vrm ? 'is left out' : `matches the one before conversion (max ${shade.toExponential(1)})`}`);
   const picture = (at) => (at ? json.images[json.textures[at.index].source].name : null), inner = json.images.some((i) => i.name === 'colour_inner') ? 'colour_inner' : null;
-  const used = json.materials.map((m) => { const x = m.extensions?.VRMC_materials_mtoon, p = [m.pbrMetallicRoughness.baseColorTexture, m.normalTexture]; if (vrm) p.push(x.shadeMultiplyTexture, x.matcapTexture, x.rimMultiplyTexture); return [m.name, ...p.map(picture)]; });
+  const used = json.materials.map((m) => { const x = m.extensions?.VRMC_materials_mtoon, p = [m.pbrMetallicRoughness.baseColorTexture, m.normalTexture]; if (vrm) p.push(x.shadeMultiplyTexture, x.matcapTexture, x.rimMultiplyTexture); else p.push(m.emissiveTexture); return [m.name, ...p.map(picture)]; });
   same(`${name}: material and image pairs`, used, vrm
     ? [['skin_body', inner, 'normal_body', inner, 'matcap_rest', inner], ['skin_head', 'colour_head_lit', 'normal_head', 'colour_head', 'matcap_rest', 'colour_head'], ['features', 'colour_features', null, 'colour_features', null, null]]
-    : [['skin_body', inner, 'normal_body'], ['skin_head', 'colour_head', 'normal_head'], ['features', 'colour_features', null]]);
+    : [['skin_body', inner, 'normal_body', inner], ['skin_head', 'colour_head_lit', 'normal_head', 'colour_head'], ['features', 'colour_features', null, null]]);
   same(`${name}: mesh and material pairs`, json.meshes.flatMap((m) => m.primitives.map((p) => p.material)), [0, 1, 2]);
   const mark = (i) => { const v = json.bufferViews[i.bufferView]; let h = 0x811c9dc5; for (const b of bin.subarray(v.byteOffset ?? 0, (v.byteOffset ?? 0) + v.byteLength)) h = Math.imul(h ^ b, 0x01000193); return h >>> 0; };
   // VRM normal maps differ from the originals. flattened checks them
@@ -160,12 +160,14 @@ function surface(file, t, bytes, vrm) {
   same(`${name}: contents of ${whole.length} images`, whole.map(mark), whole.map((i) => t.pictures[i.name]));
 }
 
+const EYES = ['joy', 'wide', 'narrow', 'half', 'glare', 'droop', 'squint', 'shrink'], sides = (e) => [`${e}Left`, `${e}Right`];
 // VRM-specific parts, which the validator does not check. Compare each with the expected value
 function extension(json, t, moves) {
   const { expressions: { preset, custom }, lookAt } = json.extensions.VRMC_vrm;
-  const stops = { happy: ['Blink', 'LookAt', 'Mouth'], relaxed: ['Mouth'], surprised: ['Blink'] };
+  const stops = { angry: ['Blink'], happy: ['Blink', 'LookAt', 'Mouth'], relaxed: ['Mouth'], sad: ['Blink'], surprised: ['Blink'] };
   same('VRM: preset expressions', Object.keys(preset).sort(), [...Object.keys(moves), 'blinkLeft', 'blinkRight', 'lookUp', 'lookDown', 'lookLeft', 'lookRight'].sort());
-  same('VRM: custom expressions', Object.keys(custom).sort(), ['joy', 'narrow', 'raise', 'smile', 'soft', 'wide']);
+  same('VRM: custom expressions', Object.keys(custom).sort(), ['frown', 'raise', 'smile', 'soft', 'worry', ...EYES.flatMap((e) => [e, ...sides(e)])].sort());
+  same('VRM: custom expressions that block the blink', Object.keys(custom).filter((k) => custom[k].overrideBlink === 'blend').sort(), EYES.filter((e) => e !== 'shrink').flatMap((e) => [e, ...sides(e)]).sort());
   same('VRM: what expressions block', Object.fromEntries(Object.entries(preset).map(([k, e]) => [k, ['Blink', 'LookAt', 'Mouth'].filter((s) => e[`override${s}`] === 'blend')]).filter(([, v]) => v.length).sort()), stops);
   const eye = lookAt.offsetFromHeadBone;
   expect(lookAt.type === 'expression' && eye?.length === 3 && eye[0] === 0 && eye[1] > 0.02 && eye[1] < 0.12 && eye[2] > 0.02 && eye[2] < 0.15, `VRM: eye position ${eye?.map((v) => v.toFixed(3))}`);
@@ -234,7 +236,7 @@ for (const name of process.argv.slice(2)) {
   expect(worst(g, t, still) < LIMIT, `GLB: deviation of the rest shape ${worst(g, t, still).toFixed(5)} mm`);
   let far = 0;
   for (const e of t.expressions) {
-    const keys = e === 'blink' ? ['blinkLeft', 'blinkRight'] : [e];
+    const keys = e === 'blink' || EYES.includes(e) ? sides(e) : [e];
     keys.forEach((k) => set(g, k, 1)); far = Math.max(far, worst(g, t, mine(t, { [e]: 1 }, {}))); keys.forEach((k) => set(g, k, 0));
   }
   expect(far < LIMIT, `GLB: max deviation of ${t.expressions.length} expressions ${far.toFixed(5)} mm`);
@@ -268,19 +270,19 @@ for (const name of process.argv.slice(2)) {
   surface(loaded, t, vrmBytes, true); flattened(t, glb, vrmBytes);
   // Drive by VRM names
   const E = vrm.expressionManager, face = (values) => { for (const e of E.expressions) E.setValue(e.expressionName, values[e.expressionName] ?? 0); E.update(); };
-  const pairs = { aa: { a: 1 }, ih: { i: 1 }, ou: { u: 1 }, ee: { e: 1 }, oh: { o: 1 }, blink: { blink: 1 }, happy: { joy: 1, soft: 1, smile: 1 }, angry: { frown: 1 }, sad: { worry: 1 }, relaxed: { soft: 1, smile: 0.5 }, surprised: { wide: 1, raise: 1 } };
+  const pairs = { aa: { a: 1 }, ih: { i: 1 }, ou: { u: 1 }, ee: { e: 1 }, oh: { o: 1 }, blink: { blink: 1 }, happy: { joy: 1, soft: 1, smile: 1 }, angry: { frown: 1, glare: 1 }, sad: { worry: 1, droop: 1 }, relaxed: { soft: 1, smile: 0.5 }, surprised: { wide: 1, raise: 1 } };
   extension(loaded.parser.json, t, pairs);
-  for (const e of ['joy', 'narrow', 'raise', 'smile', 'soft', 'wide']) pairs[e] = { [e]: 1 };
+  for (const e of ['frown', 'raise', 'smile', 'soft', 'worry', ...EYES]) pairs[e] = { [e]: 1 };
   far = 0;
   for (const [k, w] of Object.entries(pairs)) { if (!E.getExpression(k)) { far = Infinity; console.log('       missing:', k); continue; } face({ [k]: 1 }); far = Math.max(far, worst(vrm.scene, t, mine(t, w, {}))); }
   expect(far < LIMIT, `VRM: max deviation of expressions ${Object.keys(pairs).join(', ')}: ${far.toFixed(5)} mm`);
-  // A one-eye blink matches the two-eye blink on that side only
-  const both = mine(t, { blink: 1 }, {});
-  for (const [k, side] of [['blinkLeft', 1], ['blinkRight', -1]]) {
-    face({ [k]: 1 });
-    const half = still.map((v, i) => (side * still[3 * Math.floor(i / 3)] > 0 ? both[i] : v));
-    const d = worst(vrm.scene, t, half); expect(d < LIMIT, `VRM: deviation of ${k} ${d.toFixed(5)} mm`);
+  // A movement of one eye matches that of both eyes on its side only
+  far = 0;
+  for (const e of ['blink', ...EYES]) {
+    const both = mine(t, { [e]: 1 }, {});
+    sides(e).forEach((k, n) => { face({ [k]: 1 }); far = Math.max(far, worst(vrm.scene, t, still.map((v, i) => ((n ? -1 : 1) * still[3 * Math.floor(i / 3)] > 0 ? both[i] : v)))); });
   }
+  expect(far < LIMIT, `VRM: max deviation of the movements of one eye ${far.toFixed(5)} mm`);
   face({});
   // Gaze. Does the middle of the iris triangles move the way it looks
   const last = []; vrm.scene.traverse((o) => { if (o.isSkinnedMesh && !o.userData.outline) last.push(o); });

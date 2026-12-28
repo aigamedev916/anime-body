@@ -50,7 +50,8 @@ impl fmt::Display for Error {
                 write!(f, "There is no item named \"{name}\". The items are {}", known.join(", "))
             }
             Error::OutOfRange { item, value, min, max, by } => {
-                write!(f, "{} ({}) must be between {min} and {max}{}", item.name, item.label, unit(item))?;
+                let kind = if item.whole() { "a whole number " } else { "" };
+                write!(f, "{} ({}) must be {kind}between {min} and {max}{}", item.name, item.label, unit(item))?;
                 for (i, (other, value)) in by.iter().enumerate() {
                     let lead = if i == 0 { " when " } else { " and " };
                     write!(f, "{lead}{} ({}) is {}{}", other.name, other.label, round(*value), unit(other))?;

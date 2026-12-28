@@ -68,6 +68,29 @@ fn write(width: u32, height: u32, rgb: &[u8]) -> Result<Vec<u8>, Error> {
     Ok(out)
 }
 
+/// The picture at half its width. At the edge of the lower lip the head picture holds about 2.5 to 6 times as many pixels sideways as up and down. A reader that shrinks
+/// pictures evenly, without anisotropic filtering, then blurs the lips up and down. Half the width brings the two closer. Around the eyes and on the forehead they are
+/// about equal to begin with, so there the picture ends up coarser sideways
+fn halved(p: Pixels) -> Pixels {
+    if p.width < 2 {
+        return p;
+    }
+    let (table, row, half) = (table(), p.width as usize * p.depth, p.width as usize / 2);
+    let mut data = Vec::with_capacity(half * p.height as usize * p.depth);
+    for line in p.data.chunks_exact(row) {
+        for pair in line.chunks_exact(2 * p.depth) {
+            data.extend((0..p.depth).map(|k| byte((table[usize::from(pair[k])] + table[usize::from(pair[k + p.depth])]) / 2.0)));
+        }
+    }
+    Pixels { width: p.width / 2, height: p.height, depth: p.depth, data }
+}
+
+/// The head color picture as the files hold it: at half its width
+pub(crate) fn head_picture(model: &Model) -> Result<Vec<u8>, Error> {
+    let p = halved(read(&model.look.colours[1], "colour_head")?);
+    write(p.width, p.height, &p.data)
+}
+
 /// The shadow color subtracts in the material (the original skin multiplies). Subtracting for the mean color takes too much from rims darker than the mean, turning them dark red.
 /// Share of that excess to give back. Not all of it, since rims out of shadow get that much brighter than the original
 const LIFT: f32 = 0.3;
@@ -142,6 +165,7 @@ impl Colour {
                 };
             }
         }
+        let p = halved(p);
         write(p.width, p.height, &p.data)
     }
 }
@@ -230,6 +254,13 @@ mod tests {
         assert_eq!([out[0], out[3], out[6]], [0.0, 0.3, 0.6].map(byte));
         // Only colors darker than the mean brighten, by their gap from the mean and the shadow darkening
         assert_eq!([out[1], out[4], out[7]], [LIFT * 0.3 * (1.0 - linear(0.5)), 0.3, 0.6].map(byte));
+    }
+
+    #[test]
+    fn halving_mixes_neighbours_sideways_in_proportion_to_brightness() {
+        let p = halved(Pixels { width: 4, height: 2, depth: 1, data: vec![0, 255, 100, 100, 40, 40, 0, 0] });
+        assert_eq!((p.width, p.height, p.data), (2, 2, vec![byte(0.5), 100, 40, 0]));
+        assert_eq!(halved(Pixels { width: 1, height: 1, depth: 3, data: vec![1, 2, 3] }).data, [1, 2, 3]);
     }
 
     #[test]

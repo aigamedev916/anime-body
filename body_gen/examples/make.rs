@@ -23,7 +23,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let start = Instant::now();
     let library = Library::load(&data)?;
     println!("load {:.0} ms", 1e3 * start.elapsed().as_secs_f64());
-    for (name, triangles) in [("70k", Triangles::T70k), ("140k", Triangles::T140k), ("original", Triangles::Original)] {
+    for (name, triangles) in [("light", Triangles::Light), ("standard", Triangles::Standard), ("original", Triangles::Original)] {
         let start = Instant::now();
         let model = library.build(&params, triangles)?;
         let time = 1e3 * start.elapsed().as_secs_f64();

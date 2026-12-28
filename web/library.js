@@ -2,6 +2,8 @@
 import { CREDIT, NAME, TERMS } from "./terms.js";
 import { Trouble } from "./words.js";
 
+/** How fine the mesh is, as in body_gen.h */
+const FINE = { original: 0, light: 1, standard: 2 };
 const NUMBERS = { f32: Float32Array, u32: Uint32Array, i32: Int32Array, u8: Uint8Array };
 
 /** Model tables: number type and count of numbers per row */
@@ -14,9 +16,11 @@ const TABLES = {
   skin_colour: ["f32", 3], skin_number: ["f32", 1],
 };
 /** Tables that differ per person, per number of triangles, and never */
-export const PERSON = ["points", "normals", "tangents", "bone_place", "expression_move"];
-export const SHAPE = ["uv", "shade", "triangles", "bone_index", "bone_weight", "bone_parent", "bone_twist_of", "bone_twist_share", "part_picture", "part_start", "expression_start", "expression_point", "normal_body", "normal_head", "normal_parts"];
-export const LOOK = ["colour_body", "colour_head", "colour_parts", "light", "matcap", "skin_colour", "skin_number"];
+export const PERSON = ["points", "normals", "tangents", "bone_place", "expression_start", "expression_point", "expression_move"];
+export const SHAPE = ["uv", "shade", "triangles", "bone_index", "bone_weight", "bone_parent", "bone_twist_of", "bone_twist_share", "part_picture", "part_start", "normal_body", "normal_head", "normal_parts"];
+/** The picture with the irises. Asked for only when their colors or drawing are new */
+export const IRISES = "colour_parts";
+export const LOOK = ["colour_body", "colour_head", "light", "matcap", "skin_colour", "skin_number"];
 export const NAMES = ["part_name", "bone_name", "expression_name"];
 
 export async function open(wasm) {
@@ -64,7 +68,8 @@ export async function open(wasm) {
 
   let library = 0;
   const withModel = (values, triangles, use) => withParams(values, (params) => {
-    const model = c.body_gen_build(library, params, triangles);
+    if (!Object.hasOwn(FINE, triangles)) throw new Error(`triangles must be light, standard or original (the value given is ${triangles})`);
+    const model = c.body_gen_build(library, params, FINE[triangles]);
     if (!model) throw failed();
     try { return use(model); } finally { c.body_gen_model_free(model); }
   });
@@ -77,7 +82,7 @@ export async function open(wasm) {
     narrowedBy: (values, name) => withParams(values, (params, set) => {
       const now = get(params, name), by = { min: null, max: null };
       for (const other of Object.values(items)) {
-        if (other.name === name) continue;
+        if (other.name === name || /^iris_(left|right|detail|highlight)/.test(other.name)) continue; // colors, drawings and highlights narrow nothing
         const small = 0.001 * (other.max - other.min), v = values[other.name];
         set(other.name, v + small > other.max ? v - small : v + small);
         const then = get(params, name);
@@ -91,7 +96,7 @@ export async function open(wasm) {
       library = lend(data, (at) => c.body_gen_load(at, data.length));
       if (!library) throw failed();
     },
-    /** Builds one person and returns copies of the named tables. triangles is 70000, 140000 or 0 (original mesh, not reduced) */
+    /** Builds one person and returns copies of the named tables. triangles is "light", "standard" or "original" */
     build: (values, triangles, names) => withModel(values, triangles, (model) => Object.fromEntries(names.map((name) => [name, lend(new Uint8Array(4), (rows) => {
       const at = text(name, (n) => c.body_gen_table(model, n, rows));
       if (!at) throw failed();

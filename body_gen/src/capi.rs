@@ -3,7 +3,7 @@
 //! On failure, a function returns a nonzero number or a null pointer. [`body_gen_error_code`] gives the number and [`body_gen_error`] an English description (UTF-8).
 //! Numbers: 1 data, 2 unknown item, 3 out of range, 4 cannot fit, 5 argument (null pointer, unreadable text), 6 bug inside the library.
 
-use crate::{Error, Library, Model, Params, Triangles, ITEMS};
+use crate::{Error, Expression, Library, Model, Params, Triangles, ITEMS};
 use std::cell::RefCell;
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -145,7 +145,7 @@ pub unsafe extern "C" fn body_gen_scale_girths(params: *mut Params, factor: f64)
     })
 }
 
-/// When a combination of items is out of range, moves the bust, hips and shoulder width until it is in range. `moved` receives the number of items moved
+/// When a combination of items is out of range, moves only the bust, hips, shoulder width, eye width, eye opening and iris size until it is in range. `moved` receives the number of items moved
 ///
 /// # Safety
 /// `params` is an input that is not freed, `moved` is writable or null. No concurrent use
@@ -240,10 +240,28 @@ pub struct Built {
     bone_place: Vec<[f32; 3]>,
     bone_twist_of: Vec<i32>,
     bone_twist_share: Vec<f32>,
-    expression_names: CString,
-    expression_start: Vec<u32>,
-    expression_point: Vec<u32>,
-    expression_move: Vec<[f32; 3]>,
+    expressions: Moves,
+    /// [`Model::movements`]. Made when one of its tables is first asked for
+    movements: OnceLock<Moves>,
+}
+
+/// Expressions as tables
+struct Moves {
+    names: CString,
+    start: Vec<u32>,
+    point: Vec<u32>,
+    by: Vec<[f32; 3]>,
+}
+
+impl Moves {
+    fn new(list: &[Expression]) -> Self {
+        Moves {
+            names: joined(list.iter().map(|e| e.name.as_str())),
+            start: starts(&mut list.iter().map(|e| e.points.len())),
+            point: list.iter().flat_map(|e| e.points.iter().copied()).collect(),
+            by: list.iter().flat_map(|e| e.moves.iter().copied()).collect(),
+        }
+    }
 }
 
 impl Built {
@@ -257,12 +275,13 @@ fn joined<'a>(names: impl Iterator<Item = &'a str>) -> CString {
     CString::new(names.collect::<Vec<_>>().join("\n")).unwrap_or_default()
 }
 
+fn starts(counts: &mut dyn Iterator<Item = usize>) -> Vec<u32> {
+    let mut at = 0;
+    std::iter::once(0).chain(counts.map(|c| { at += c as u32; at })).collect()
+}
+
 impl From<Model> for Built {
     fn from(model: Model) -> Self {
-        let starts = |counts: &mut dyn Iterator<Item = usize>| {
-            let mut at = 0;
-            std::iter::once(0).chain(counts.map(|c| { at += c as u32; at })).collect::<Vec<u32>>()
-        };
         let (look, skin) = (&model.look, &model.look.skin);
         Built {
             item_value: model.params.iter().map(|(_, v)| v).collect(),
@@ -276,10 +295,8 @@ impl From<Model> for Built {
             bone_place: model.bones.iter().map(|b| b.place).collect(),
             bone_twist_of: model.bones.iter().map(|b| b.twist.map_or(-1, |t| t.of as i32)).collect(),
             bone_twist_share: model.bones.iter().map(|b| b.twist.map_or(0.0, |t| t.share)).collect(),
-            expression_names: joined(model.expressions.iter().map(|e| e.name.as_str())),
-            expression_start: starts(&mut model.expressions.iter().map(|e| e.points.len())),
-            expression_point: model.expressions.iter().flat_map(|e| e.points.iter().copied()).collect(),
-            expression_move: model.expressions.iter().flat_map(|e| e.moves.iter().copied()).collect(),
+            expressions: Moves::new(&model.expressions),
+            movements: OnceLock::new(),
             model,
         }
     }
@@ -287,14 +304,14 @@ impl From<Model> for Built {
 
 fn version(triangles: u32) -> Result<Triangles, Failure> {
     match triangles {
-        70000 => Ok(Triangles::T70k),
-        140000 => Ok(Triangles::T140k),
         0 => Ok(Triangles::Original),
-        other => Err(Failure(5, format!("The triangle count must be 70000, 140000 or 0 (original mesh) (the value given is {other})"))),
+        1 => Ok(Triangles::Light),
+        2 => Ok(Triangles::Standard),
+        other => Err(Failure(5, format!("triangles must be 1 (light), 2 (standard) or 0 (original) (the value given is {other})"))),
     }
 }
 
-/// Builds the model of one person. `triangles` is 70000, 140000 or 0 (original mesh, not reduced)
+/// Builds the model of one person. `triangles` is 1 (light), 2 (standard) or 0 (original), as in the header
 ///
 /// # Safety
 /// `library` and `params` are pointers that are not freed
@@ -341,6 +358,7 @@ pub unsafe extern "C" fn body_gen_table(model: *const Built, name: *const c_char
     guard(|_| std::ptr::null(), || {
         let (b, name) = unsafe { (given(model)?, text(name)?) };
         let look = &b.model.look;
+        let movements = || b.movements.get_or_init(|| Moves::new(&b.model.movements()));
         let (at, count) = match name {
             "points" => all(&b.model.points),
             "normals" => all(&b.model.normals),
@@ -358,10 +376,14 @@ pub unsafe extern "C" fn body_gen_table(model: *const Built, name: *const c_char
             "bone_place" => all(&b.bone_place),
             "bone_twist_of" => all(&b.bone_twist_of),
             "bone_twist_share" => all(&b.bone_twist_share),
-            "expression_name" => all(b.expression_names.as_bytes_with_nul()),
-            "expression_start" => all(&b.expression_start),
-            "expression_point" => all(&b.expression_point),
-            "expression_move" => all(&b.expression_move),
+            "expression_name" => all(b.expressions.names.as_bytes_with_nul()),
+            "expression_start" => all(&b.expressions.start),
+            "expression_point" => all(&b.expressions.point),
+            "expression_move" => all(&b.expressions.by),
+            "movement_name" => all(movements().names.as_bytes_with_nul()),
+            "movement_start" => all(&movements().start),
+            "movement_point" => all(&movements().point),
+            "movement_move" => all(&movements().by),
             "colour_body" => all(&look.colours[0].png),
             "colour_head" => all(&look.colours[1].png),
             "colour_parts" => all(&look.colours[2].png),
@@ -408,7 +430,7 @@ mod tests {
             // Failures of functions that return no number can also be told by number
             assert!(body_gen_load(b"x".as_ptr(), 1).is_null());
             assert_eq!(body_gen_error_code(), 1);
-            assert!(body_gen_build(std::ptr::null(), p, 70000).is_null());
+            assert!(body_gen_build(std::ptr::null(), p, 1).is_null());
             assert_eq!(body_gen_error_code(), 5);
             assert!(body_gen_params_random(1, c"height_cm,hip".as_ptr()).is_null());
             assert_eq!(body_gen_error_code(), 2);

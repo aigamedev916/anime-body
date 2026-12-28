@@ -1,5 +1,5 @@
 //! Builds one person and writes GLB and VRM files.
-//! Usage: `cargo run --release --example convert -- <body_gen.bin> <output name> [height_cm=165 ...] [triangles=70k|140k|original] [inner=no] [tables=yes]`
+//! Usage: `cargo run --release --example convert -- <body_gen.bin> <output name> [height_cm=165 ...] [triangles=light|standard|original] [inner=no] [tables=yes]`
 //!
 //! <output name>.glb, <output name>.vrm and <output name>-skin, a folder of skin settings that do not fit in the GLB.
 //! `tables=yes` also writes <output name>.tables, the numbers before conversion that `check/check.mjs` compares against
@@ -9,18 +9,18 @@ use body_gen::{Library, Model, Params, Picture, Triangles};
 use std::time::Instant;
 
 /// Credit required for models made from the bundled data, and where the full terms of use are
-const CREDIT: &str = "3D model: anime-body (Model Data Terms 1.0) https://github.com/aigamedev916/anime-body";
-const TERMS: &str = "https://github.com/aigamedev916/anime-body/blob/v0.1.0/LICENSE-MODEL.md";
+const CREDIT: &str = "3D model: anime-body (Model Data Terms 1.1) https://github.com/aigamedev916/anime-body";
+const TERMS: &str = "https://github.com/aigamedev916/anime-body/blob/v0.2.0/LICENSE-MODEL.md";
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut words = std::env::args().skip(1);
     let (file, out) = words.next().zip(words.next()).ok_or("Give the data file and the output name")?;
-    let (mut params, mut triangles, mut options, mut tables) = (Params::standard(), Triangles::T70k, Options::default(), false);
+    let (mut params, mut triangles, mut options, mut tables) = (Params::standard(), Triangles::Light, Options::default(), false);
     for word in words {
         let (name, value) = word.split_once('=').ok_or("Write items like height_cm=165")?;
         match (name, value) {
-            ("triangles", "70k") => triangles = Triangles::T70k,
-            ("triangles", "140k") => triangles = Triangles::T140k,
+            ("triangles", "light") => triangles = Triangles::Light,
+            ("triangles", "standard") => triangles = Triangles::Standard,
             ("triangles", "original") => triangles = Triangles::Original,
             ("inner", _) => options.inner = value != "no",
             ("tables", _) => tables = value == "yes",

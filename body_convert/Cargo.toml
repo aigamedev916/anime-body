@@ -1,6 +1,6 @@
 [package]
 name = "body_convert"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 rust-version = "1.80"
 description = "Library that turns body_gen models into the contents of GLB and VRM 1.0 files"

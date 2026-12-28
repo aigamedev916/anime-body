@@ -1,10 +1,10 @@
 #!/bin/sh
-# Converts the people in people.txt (12 with varied builds and faces, 4 with added body fat) in 3 versions and checks them with check.mjs.
-# Usage: sh check/people.sh <body_gen.bin> <work folder> [70k 140k original]
+# Converts the people in people.txt (12 with varied builds and faces, 4 with added body fat, 4 with other eyes) in 3 versions and checks them with check.mjs.
+# Usage: sh check/people.sh <body_gen.bin> <work folder> [light standard original]
 set -e
 cd "$(dirname "$0")/.."
 data=$1 out=$2; shift 2
-[ $# -gt 0 ] || set -- 70k 140k original
+[ $# -gt 0 ] || set -- light standard original
 cargo build --release -q --example convert
 mkdir -p "$out"
 one() {

@@ -21,10 +21,11 @@ typedef struct body_gen_library body_gen_library; /* Loaded data. One is enough 
 typedef struct body_gen_params body_gen_params;   /* Input for one person. Items not set have the standard body value */
 typedef struct body_gen_model body_gen_model;     /* A built model */
 
-#define BODY_GEN_ITEMS 23      /* Number of items */
-#define BODY_GEN_ORIGINAL 0u   /* Original mesh with triangles not reduced */
-#define BODY_GEN_140K 140000u  /* Within 140k, plus thin parts such as eyebrows and eyelashes and the points that are kept. About 155k in total */
-#define BODY_GEN_70K 70000u    /* The same, within 70k. About 83k in total */
+#define BODY_GEN_ITEMS 38      /* Number of items */
+/* How fine the mesh is. The counts change a little from version to version */
+#define BODY_GEN_ORIGINAL 0u   /* The mesh as made, not reduced: about 530,000 triangles */
+#define BODY_GEN_LIGHT 1u      /* Reduced to about 80,000 triangles */
+#define BODY_GEN_STANDARD 2u   /* Reduced to about 150,000 triangles. Not related to the standard body */
 
 /* Why the last function called on this thread failed (except _free, body_gen_alloc, body_gen_item_names, body_gen_item_labels and these two). The number is 0 on success. The description is an empty string on success and valid until the next call */
 int body_gen_error_code(void);
@@ -48,14 +49,14 @@ const char *body_gen_item_labels(void);
 int body_gen_set(body_gen_params *params, const char *name, double value);
 /* Multiplies all six girth items by the same number */
 int body_gen_scale_girths(body_gen_params *params, double factor);
-/* When a combination of items is out of range, moves only bust, hips and shoulder width until in range. moved receives the number of items moved (may be NULL).
+/* When a combination of items is out of range, moves only bust, hips, shoulder width, eye width, eye opening and iris size until in range. moved receives the number of items moved (may be NULL).
  * body_gen_build does not move them by itself and returns an error. An item left at the standard value can go out of range because others changed */
 int body_gen_fit(body_gen_params *params, size_t *moved);
 /* Current value of an item, and the range allowed with the other items as they are. Pass NULL for what you do not need.
  * If the other items are already a combination out of range, min may exceed max (changing this item alone does not fix it) */
 int body_gen_get(const body_gen_params *params, const char *name, double *value, double *min, double *max);
 
-/* Builds one person. triangles is BODY_GEN_70K, BODY_GEN_140K or BODY_GEN_ORIGINAL */
+/* Builds one person. triangles is BODY_GEN_LIGHT, BODY_GEN_STANDARD or BODY_GEN_ORIGINAL */
 body_gen_model *body_gen_build(const body_gen_library *library, const body_gen_params *params, uint32_t triangles);
 /* Builds only the positions of points (points) and bones (bone_name, bone_parent, bone_place, bone_twist_of, bone_twist_share). Values are the same as body_gen_build; the other tables are empty.
  * Triangles, weights and UV do not change with the body shape, so build once with body_gen_build and you can rebuild just the positions quickly */
@@ -85,9 +86,12 @@ void body_gen_model_free(body_gen_model *model);
  *   expression_start   uint32_t    points of expression i go from expression_start[i] to before expression_start[i+1]
  *   expression_point   uint32_t    indices of the moving points
  *   expression_move    float[3]    how far the point moves at expression strength 1 (m)
+ *   movement_name, movement_start, movement_point, movement_move    the same four tables for the movements ready for use, as in the GLB of the conversion library:
+ *                      the expressions, with those of the eyes split into left and right (blinkLeft, blinkRight), and the gaze (lookLeft, lookRight, lookUp, lookDown).
+ *                      Made when one of the four is first asked for
  *   item_value         double      all the input used to build it. Same order as body_gen_item_names
  *
- * Images and materials (the same for everyone; only normal_ differs by triangle count). Images are uint8_t, the contents of PNG files. See README.md for usage
+ * Images and materials (the same for everyone, except that the items of the irises change the picture with the eyes; only normal_ differs by triangle count). Images are uint8_t, the contents of PNG files. See README.md for usage
  *   colour_body, colour_head, colour_parts    colors (sRGB). Body (underwear only; without it, skin without underwear), head, parts such as eyes
  *   normal_body, normal_head, normal_parts    normal maps (green is up)
  *   light              uint8_t     share of the nose highlight (grayscale, same positions as the head image)

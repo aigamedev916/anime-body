@@ -4,6 +4,7 @@ import { placed } from "./pose.js";
 import { Trouble } from "./words.js";
 
 const LIGHT = [-0.3, 0.45, 0.85]; // direction the light comes from (as the viewer sees it)
+const IRISES = 8;      // pictures of irises that are kept
 const BONES = 80;      // only bones with weights are sent (setShape). 3 uniforms per bone. With the other uniforms, 256 is the most usable everywhere
 
 const VERTEX = `#version 300 es
@@ -33,6 +34,10 @@ float ramp(float v, vec2 e, float more) { float lo = max(e.x - e.y / 2. - more, 
 void main() {
   if (look == 3) { o = flat_; return; }
   vec3 c = picture == 0 && !inner ? vec3(1) : texture(colour, U).rgb;
+  if (picture == 3) { // clothes
+    float l = clamp(dot(normalize(gl_FrontFacing ? N : -N), normalize(light)) * .5 + .5, 0., 1.);
+    o = vec4(look == 1 ? vec3(.16 + .72 * l * l) : srgb(c * S.w * (.35 + .95 * l * l)), 1); return;
+  }
   if (look == 0 && picture == 2) { o = vec4(srgb(c), 1); return; }
   vec3 n = normalize(N), t = normalize(T.xyz - n * dot(n, T.xyz)), b = texture(bumps, U).xyz * 2. - 1.;
   n = normalize(t * b.x + cross(n, t) * T.w * b.y + n * b.z);
@@ -53,7 +58,7 @@ void main() {
   o = vec4(skin, 1);
 }`;
 
-const COLOURS = ["colour_body", "colour_head", "colour_parts"], BUMPS = ["normal_body", "normal_head", "normal_parts"];
+const COLOURS = ["colour_body", "colour_head"], BUMPS = ["normal_body", "normal_head", "normal_parts"];
 
 /** View angle (degrees) and place viewed. high is the vertical length drawn (m) */
 export const camera = ({ yaw = 0, pitch = 0, at = [0, 0, 0], high = 1, far = 1.6, side = 0 }) => {
@@ -67,7 +72,7 @@ export function seen(cam, p, w, h) {
 }
 
 export class View {
-  #shapes = new Map(); #textures = {}; #uniforms = {}; #skin;
+  #shapes = new Map(); #irises = new Map(); #textures = {}; #uniforms = {}; #skin; #clothes = null;
 
   constructor() {
     this.canvas = document.createElement("canvas");
@@ -91,8 +96,9 @@ export class View {
     gl.enable(gl.DEPTH_TEST);
   }
 
-  async #texture(png, format, type) {
-    const gl = this.gl, picture = await createImageBitmap(new Blob([png], { type: "image/png" }), { imageOrientation: "flipY", premultiplyAlpha: "none", colorSpaceConversion: "none" });
+  #buffer(target, data) { const gl = this.gl, b = gl.createBuffer(); gl.bindVertexArray(null); gl.bindBuffer(target, b); gl.bufferData(target, data, gl.STATIC_DRAW); return b; }
+  async #texture(bytes, format, type, kind = "image/png") {
+    const gl = this.gl, picture = await createImageBitmap(new Blob([bytes], { type: kind }), { imageOrientation: "flipY", premultiplyAlpha: "none", colorSpaceConversion: "none" });
     const texture = gl.createTexture(), sharp = gl.getExtension("EXT_texture_filter_anisotropic");
     gl.bindTexture(gl.TEXTURE_2D, texture);
     gl.texImage2D(gl.TEXTURE_2D, 0, format, type, gl.UNSIGNED_BYTE, picture);
@@ -113,9 +119,25 @@ export class View {
     this.#skin = { shadow: c(0), band: c(1), shadow2: c(2), gloss: c(3), edge: [border, blur], edge2: [border2, blur2], range };
   }
 
+  /** Clothes to draw on every model (clothes.js): the tables that are the same for everybody. Once, before setShape */
+  async setClothes({ picture, uv, shade, bone_index, bone_weight, triangles }) {
+    const gl = this.gl, texture = await this.#texture(picture, gl.SRGB8_ALPHA8, gl.RGBA, "image/webp");
+    this.#clothes = { texture, bone_index, bone_weight, triangles, uvAt: this.#buffer(gl.ARRAY_BUFFER, uv), shadeAt: this.#buffer(gl.ARRAY_BUFFER, shade), weightAt: this.#buffer(gl.ARRAY_BUFFER, bone_weight), corners: this.#buffer(gl.ELEMENT_ARRAY_BUFFER, triangles) };
+  }
+
+  /** Pictures of the irises, by their colors and drawing (key). The first one stays; of the others, the oldest that nobody uses go */
+  hasIrises(key) { return this.#irises.has(key); }
+  async setIrises(key, png) {
+    const texture = await this.#texture(png, this.gl.SRGB8_ALPHA8, this.gl.RGBA);
+    if (this.#irises.has(key)) { this.gl.deleteTexture(texture); return; }
+    this.#irises.set(key, { texture, used: 0 });
+    const [, ...free] = [...this.#irises].filter(([k, i], at) => !at || (!i.used && k !== key));
+    for (const [k, i] of free.slice(0, Math.max(0, this.#irises.size - IRISES))) { this.gl.deleteTexture(i.texture); this.#irises.delete(k); }
+  }
+
   /** Tables shared by each number of triangles. Once, before using a model of that number */
   async setShape(triangles, shape) {
-    const gl = this.gl, buffer = (target, data) => { const b = gl.createBuffer(); gl.bindVertexArray(null); gl.bindBuffer(target, b); gl.bufferData(target, data, gl.STATIC_DRAW); return b; };
+    const gl = this.gl, buffer = (target, data) => this.#buffer(target, data), clothes = this.#clothes, small = (index, weight) => index.map((b, i) => (weight[i] ? at[b] : 0));
     const bumps = [];
     for (const name of BUMPS) bumps.push(await this.#texture(shape[name], gl.RGBA8, gl.RGBA));
     // some helper bones have no weights and only move the bones below them
@@ -123,14 +145,21 @@ export class View {
     used.forEach((b, i) => { at[b] = i; });
     if (used.length > BONES) throw new Error(`${used.length} weighted bones; the limit is ${BONES}`);
     this.#shapes.set(triangles, {
-      ...shape, bumps, uvAt: buffer(gl.ARRAY_BUFFER, shape.uv), shadeAt: buffer(gl.ARRAY_BUFFER, shape.shade), used, boneAt: buffer(gl.ARRAY_BUFFER, shape.bone_index.map((b, i) => shape.bone_weight[i] ? at[b] : 0)), weightAt: buffer(gl.ARRAY_BUFFER, shape.bone_weight), corners: buffer(gl.ELEMENT_ARRAY_BUFFER, shape.triangles),
+      ...shape, bumps, uvAt: buffer(gl.ARRAY_BUFFER, shape.uv), shadeAt: buffer(gl.ARRAY_BUFFER, shape.shade), used, boneAt: buffer(gl.ARRAY_BUFFER, small(shape.bone_index, shape.bone_weight)), weightAt: buffer(gl.ARRAY_BUFFER, shape.bone_weight), corners: buffer(gl.ELEMENT_ARRAY_BUFFER, shape.triangles),
+      ...(clothes && { clothBoneAt: buffer(gl.ARRAY_BUFFER, small(clothes.bone_index, clothes.bone_weight)), dressed: dressed(shape, buffer.bind(null, gl.ELEMENT_ARRAY_BUFFER)) }),
     });
   }
   shape(triangles) { return this.#shapes.get(triangles); }
 
-  /** Turns one person into a drawable form */
+  /** Turns one person into a drawable form. model.key: which picture of the irises it has; model.hidden: names of parts that are not drawn */
   add(model) {
-    const gl = this.gl, shape = this.#shapes.get(model.triangles), array = gl.createVertexArray(), own = [];
+    const gl = this.gl, shape = this.#shapes.get(model.triangles), own = [], wear = this.#clothes, array = this.#array(own, model, shape.uvAt, shape.boneAt, shape.weightAt, shape.shadeAt, shape.corners);
+    const cloth = wear && this.#array(own, model.clothes, wear.uvAt, shape.clothBoneAt, wear.weightAt, wear.shadeAt, wear.corners);
+    this.#irises.get(model.key).used++;
+    return { ...model, shape, array, cloth, own, face: "" };
+  }
+  #array(own, tables, uvAt, boneAt, weightAt, shadeAt, corners) {
+    const gl = this.gl, array = gl.createVertexArray();
     gl.bindVertexArray(array);
     const read = (place, buffer, size, type) => {
       gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
@@ -139,37 +168,43 @@ export class View {
       else gl.vertexAttribPointer(place, size, type, false, 0, 0);
     };
     [["points", 3], ["normals", 3], ["tangents", 4]].forEach(([name, size], place) => {
+      if (!tables[name]) return;
       const b = gl.createBuffer();
       own.push(b);
       gl.bindBuffer(gl.ARRAY_BUFFER, b);
-      gl.bufferData(gl.ARRAY_BUFFER, model[name], gl.DYNAMIC_DRAW);
+      gl.bufferData(gl.ARRAY_BUFFER, tables[name], gl.DYNAMIC_DRAW);
       read(place, b, size, gl.FLOAT);
     });
-    read(3, shape.uvAt, 2, gl.FLOAT);
-    read(4, shape.boneAt, 4, gl.UNSIGNED_BYTE);
-    read(5, shape.weightAt, 4, gl.FLOAT);
-    read(6, shape.shadeAt, 4, gl.FLOAT);
-    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, shape.corners);
+    read(3, uvAt, 2, gl.FLOAT);
+    read(4, boneAt, 4, gl.UNSIGNED_BYTE);
+    read(5, weightAt, 4, gl.FLOAT);
+    read(6, shadeAt, 4, gl.FLOAT);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, corners);
     gl.bindVertexArray(null);
-    return { ...model, shape, array, own, face: "" };
+    return array;
   }
   remove(person) {
     person.own.forEach((b) => this.gl.deleteBuffer(b));
     this.gl.deleteVertexArray(person.array);
+    if (person.cloth) this.gl.deleteVertexArray(person.cloth);
+    this.#irises.get(person.key).used--;
   }
 
-  /** Applies expressions. faces is { name: 0 to 1 }. Moves points, and changes normals only by how the moved triangles turned */
+  /** Applies expressions. faces is { name: 0 to 1 }; "name.left" and "name.right" move only the points on that side of the model. Moves points, and changes normals only by how the moved triangles turned */
   setFaces(person, faces) {
     const key = JSON.stringify(faces);
     if (person.face === key) return;
     person.face = key;
     const gl = this.gl, { shape } = person, on = Object.entries(faces).filter(([, v]) => v), points = person.points.slice(), normals = person.normals.slice();
     if (on.length) {
-      for (const [name, amount] of on) {
-        const e = shape.expression_name.indexOf(name);
-        for (let i = shape.expression_start[e]; i < shape.expression_start[e + 1]; i++) for (let a = 0; a < 3; a++) points[3 * shape.expression_point[i] + a] += amount * person.expression_move[3 * i + a];
+      for (const [face, amount] of on) {
+        const [name, side] = face.split("."), e = shape.expression_name.indexOf(name);
+        for (let i = person.expression_start[e]; i < person.expression_start[e + 1]; i++) {
+          const k = 3 * person.expression_point[i];
+          if (!side || person.points[k] > 0 === (side === "left")) for (let a = 0; a < 3; a++) points[k + a] += amount * person.expression_move[3 * i + a];
+        }
       }
-      const { list, same, corners } = shape.moving ??= moving(shape, person), before = directions(person.points, corners, same, list.length), after = directions(points, corners, same, list.length);
+      const { list, same, corners } = person.moving ??= moving(shape, person), before = directions(person.points, corners, same, list.length), after = directions(points, corners, same, list.length);
       list.forEach((k, i) => {
         const n = [0, 1, 2].map((a) => normals[3 * k + a] + after[3 * same[i] + a] - before[3 * same[i] + a]), l = Math.hypot(...n);
         if (l > 1e-6) n.forEach((v, a) => { normals[3 * k + a] = v / l; });
@@ -181,9 +216,9 @@ export class View {
 
   /**
    * Draws to canvas. shots is [{ person, bones, cam, ghost }]; left and width are the place in the canvas (0 to 1). ghost is a person { person, bones } drawn only as a shadow behind
-   * look is "skin", "gray" or "net" (mesh). light is the direction the light comes from (changed by checks)
+   * look is "skin", "gray" or "net" (mesh). clothes: whether the models wear them, if setClothes was called. light is the direction the light comes from (changed by checks)
    */
-  draw(canvas, shots, { look = "skin", inner = true, back = [0.925, 0.933, 0.949], light = LIGHT } = {}) {
+  draw(canvas, shots, { look = "skin", inner = true, clothes = true, back = [0.925, 0.933, 0.949], light = LIGHT } = {}) {
     const gl = this.gl, W = canvas.width, H = canvas.height, U = this.#uniforms, vec = (name, v) => gl["uniform" + v.length + "fv"](U[name], v);
     if (this.canvas.width < W || this.canvas.height < H) { this.canvas.width = Math.max(W, this.canvas.width); this.canvas.height = Math.max(H, this.canvas.height); }
     gl.enable(gl.SCISSOR_TEST);
@@ -193,7 +228,7 @@ export class View {
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT | gl.STENCIL_BUFFER_BIT);
     vec("light", light);
     for (const [name, v] of Object.entries(this.#skin)) if (name === "range") gl.uniform1f(U.range, v); else vec(name, v);
-    gl.uniform1i(U.inner, +inner);
+    gl.uniform1i(U.inner, +(inner || clothes && !!this.#clothes)); // under the clothes there is always underwear
     for (const { person, bones, cam, ghost, left = 0, width = 1 } of shots) {
       const w = Math.round(width * W), f = 2 / cam.high, near = Math.max(0.02, cam.far - 1.3), end = cam.far + 1.3;
       gl.viewport(Math.round(left * W), 0, w, H);
@@ -210,12 +245,15 @@ export class View {
         this.#flat([0.69 * back[0], 0.69 * back[1], 0.69 * back[2], 1]);
         this.#place(ghost);
         gl.drawElements(gl.TRIANGLES, ghost.person.shape.triangles.length, gl.UNSIGNED_INT, 0);
+        if (clothes) this.#wear(ghost.person);
         gl.enable(gl.DEPTH_TEST);
         gl.disable(gl.STENCIL_TEST);
       }
       this.#place({ person, bones });
-      this.#solid(person.shape, look === "skin" ? 0 : 1);
-      if (look === "net") this.#net(person.shape);
+      const drawn = clothes && person.shape.dressed || person.shape;
+      this.#solid(person, look === "skin" ? 0 : 1, drawn);
+      if (look === "net") this.#net(person, drawn);
+      if (clothes) this.#wear(person, look);
     }
     gl.bindVertexArray(null);
     canvas.getContext("2d").drawImage(this.canvas, 0, this.canvas.height - H, W, H, 0, 0, W, H);
@@ -227,48 +265,75 @@ export class View {
     this.gl.uniform4fv(this.#uniforms.bones, rows);
     this.gl.bindVertexArray(person.array);
   }
-  #solid(shape, look) {
-    const gl = this.gl, bind = (unit, t) => { gl.activeTexture(gl.TEXTURE0 + unit); gl.bindTexture(gl.TEXTURE_2D, t); };
+  /** Draws the clothes, where #place was called for the person. Without look, in the color of #flat */
+  #wear({ cloth, shape }, look) {
+    const gl = this.gl, wear = this.#clothes;
+    if (!cloth) return;
+    gl.bindVertexArray(cloth);
+    if (look) {
+      gl.uniform1i(this.#uniforms.look, look === "skin" ? 0 : 1);
+      gl.uniform1i(this.#uniforms.picture, 3);
+      gl.bindTexture(gl.TEXTURE_2D, wear.texture);
+    }
+    gl.drawElements(gl.TRIANGLES, wear.triangles.length, gl.UNSIGNED_INT, 0);
+    if (look === "net") this.#lines(wear.net ??= this.#buffer(gl.ELEMENT_ARRAY_BUFFER, edges(wear.triangles)), wear.corners, [[0, wear.triangles.length / 3]], cloth);
+  }
+  #solid({ shape, key, hidden = [] }, look, { part_start: start, corners }) {
+    const gl = this.gl, colours = [...COLOURS.map((name) => this.#textures[name]), this.#irises.get(key).texture], bind = (unit, t) => { gl.activeTexture(gl.TEXTURE0 + unit); gl.bindTexture(gl.TEXTURE_2D, t); };
     gl.uniform1i(this.#uniforms.look, look);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, corners);
     bind(2, this.#textures.light);
     bind(3, this.#textures.matcap);
     shape.part_picture.forEach((picture, i) => {
+      if (hidden.includes(shape.part_name[i])) return;
       gl.uniform1i(this.#uniforms.picture, picture);
-      bind(0, this.#textures[COLOURS[picture]]);
+      bind(0, colours[picture]);
       bind(1, shape.bumps[picture]);
       // skin draws front faces only; single sheets such as eyelashes and eyebrows draw both sides
       if (picture === 2) gl.disable(gl.CULL_FACE); else gl.enable(gl.CULL_FACE);
-      const [from, to] = shape.part_start.subarray(i, i + 2);
+      const [from, to] = start.subarray(i, i + 2);
       gl.drawElements(gl.TRIANGLES, 3 * (to - from), gl.UNSIGNED_INT, 12 * from);
     });
     gl.disable(gl.CULL_FACE);
     gl.activeTexture(gl.TEXTURE0);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, shape.corners);
   }
-  #net(shape) {
+  #net({ shape, hidden = [], array }, drawn) {
+    this.#lines(drawn.net ??= this.#buffer(this.gl.ELEMENT_ARRAY_BUFFER, edges(drawn.triangles)), shape.corners, shape.part_name.flatMap((name, i) => (hidden.includes(name) ? [] : [drawn.part_start.subarray(i, i + 2)])), array);
+  }
+  /** Draws the edges of the triangles [from, to] on top of the surface of array */
+  #lines(net, corners, ranges, array) {
     const gl = this.gl;
-    if (!shape.net) {
-      const t = shape.triangles, lines = new Uint32Array(2 * t.length);
-      for (let i = 0; i < t.length; i++) { lines[2 * i] = t[i]; lines[2 * i + 1] = t[i % 3 === 2 ? i - 2 : i + 1]; }
-      shape.net = gl.createBuffer();
-      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, shape.net);
-      gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, lines, gl.STATIC_DRAW);
-    }
-    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, shape.net);
+    gl.bindVertexArray(array);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, net);
     this.#flat([0.12, 0.31, 0.82, 1]);
     // draw lines slightly in front of the surface
     gl.depthRange(0, 0.9995);
     gl.depthFunc(gl.LEQUAL);
-    gl.drawElements(gl.LINES, 2 * shape.triangles.length, gl.UNSIGNED_INT, 0);
+    for (const [from, to] of ranges) gl.drawElements(gl.LINES, 6 * (to - from), gl.UNSIGNED_INT, 24 * from);
     gl.depthRange(0, 1);
     gl.depthFunc(gl.LESS);
-    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, shape.corners);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, corners);
   }
+}
+
+/** Pairs of points along the edges of triangles t */
+function edges(t) {
+  const lines = new Uint32Array(2 * t.length);
+  for (let i = 0; i < t.length; i++) { lines[2 * i] = t[i]; lines[2 * i + 1] = t[i % 3 === 2 ? i - 2 : i + 1]; }
+  return lines;
+}
+/** The triangles without those under the clothes (shape.covered), and where each part starts among them */
+function dressed({ triangles, covered, part_start: parts }, buffer) {
+  const left = triangles.filter((_, i) => !covered[Math.floor(i / 3)]), start = new Uint32Array(parts.length);
+  for (let i = 1; i < parts.length; i++) { start[i] = start[i - 1]; for (let t = parts[i - 1]; t < parts[i]; t++) start[i] += +!covered[t]; }
+  return { triangles: left, part_start: start, corners: buffer(left) };
 }
 
 /** Triangles containing points that expressions move, and those points. Points split at one place, as at image seams, share a number in same */
 function moving(shape, person) {
   const moved = new Uint8Array(person.points.length / 3), corners = [], number = new Map(), first = new Map(), list = [], same = [];
-  for (const k of shape.expression_point) moved[k] = 1;
+  for (const k of person.expression_point) moved[k] = 1;
   const t = shape.triangles, key = (k) => [person.points, person.normals].map((a) => [0, 1, 2].map((i) => Math.round(1e6 * a[3 * k + i]) / (a === person.normals ? 1e4 : 1) | 0)).join();
   for (let i = 0; i < t.length; i += 3) {
     if (!moved[t[i]] && !moved[t[i + 1]] && !moved[t[i + 2]]) continue;

@@ -7,7 +7,7 @@
 //! let lib = Library::load(&data)?;
 //! let mut p = Params::standard();                       // Every item has the standard body value
 //! p.set("height_cm", 165.0)?;                           // Write only the items to change. Out of range is an error
-//! let model = lib.build(&p, Triangles::T70k)?;
+//! let model = lib.build(&p, Triangles::Light)?;
 //! println!("{} points", model.points.len());
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
@@ -20,7 +20,10 @@
 pub mod capi;
 mod data;
 mod error;
+mod gaze;
 mod grid;
+mod iris;
+mod lids;
 mod model;
 mod params;
 mod solve;
@@ -28,6 +31,7 @@ mod tape;
 mod twist;
 
 pub use error::Error;
+pub use gaze::EYES;
 pub use model::{Bone, Expression, Image, Look, Model, Part, Picture, Skin, Triangles};
 pub use params::{Item, Params, ITEMS};
 pub use twist::Twist;
@@ -45,11 +49,18 @@ const BREAST_MOVEMENTS: [&str; 3] = ["smaller", "larger", "largest"];
 const BREAST_COLUMNS: usize = 3 * BREAST_MOVEMENTS.len();
 /// Number of amounts that determine the body shape. [`BREAST_MOVEMENTS`] follow [`MOVEMENTS`]
 const AMOUNTS: usize = MOVEMENTS.len() + BREAST_MOVEMENTS.len();
-/// Movements that change the face. The first 10 are per 1m of length of a face item. The two `tilt` ones are the sin and 1−cos of the eye tilt angle. `fat` is per fullness 100
-const FACE_MOVEMENTS: [&str; 13] = [
+/// Movements that change the face. The first 10 are per 1m of length of a face item. The two `tilt` ones are the sin and 1−cos of the eye tilt angle. `fat` is per fullness 100. The last five are the form of the eyes: width and opening per 100%, the rest per 1m
+const FACE_MOVEMENTS: [&str; 18] = [
     "face_width", "jaw_width", "chin_length", "chin_forward", "nose_forward", "nose_length", "mouth_width", "mouth_height", "eye_spacing", "eye_height", "tilt", "tilt2", "fat",
+    "eye_width", "eye_open", "eye_corner", "upper_lid", "lower_lid",
 ];
 const FACE_COLUMNS: usize = 3 * FACE_MOVEMENTS.len();
+
+/// What a face with other eyes needs besides the movement of its grid. The first five move iris and highlights before they go through the grid; the last is added to the expression `joy`
+pub(crate) const FORMS: [&str; 6] = ["iris_tall", "iris_wide", "iris_slim", "iris_big", "iris_little", "joy_arc"];
+
+/// Points (lowest index first) and how each moves
+type Moves = (Vec<u32>, Vec<[f32; 3]>);
 
 /// For one triangle count. Only the first `points` points are used
 struct Version {
@@ -62,7 +73,7 @@ struct Version {
 
 /// The loaded data. One is enough to build any number of people
 pub struct Library {
-    /// Standard body points, ordered as those used by the 70k mesh, those added for 140k, then the rest
+    /// Standard body points, ordered as those used by the light mesh, those added for the standard one, then the rest
     points: Vec<[f32; 3]>,
     normals: Vec<[f32; 3]>,
     shade: Vec<[f32; 4]>,
@@ -76,6 +87,12 @@ pub struct Library {
     versions: [Version; 3],
     /// Name, moving points (lowest index first), movement amounts
     expressions: Vec<(String, Vec<u32>, Vec<[f32; 3]>)>,
+    /// In the order of [`FORMS`]
+    forms: Vec<Moves>,
+    iris: iris::Irises,
+    lids: lids::Lids,
+    /// Whether a point is of an iris or of its highlights
+    in_iris: Vec<bool>,
     grid: Grid,
     /// Movement in x, y and z at each grid node
     movement: Vec<[f64; COLUMNS]>,
@@ -83,7 +100,7 @@ pub struct Library {
     breast_movement: Vec<[f64; BREAST_COLUMNS]>,
     solver: solve::Solver,
     face_grid: Grid,
-    /// The 13 movements in x, y and z at each node of the face grid
+    /// The movements in x, y and z at each node of the face grid
     face_movement: Vec<[f64; FACE_COLUMNS]>,
     /// Two numbers that turn the eye tilt seen from the front into an angle within the face surface ([`Params::face`])
     face_turn: [f64; 2],
@@ -164,6 +181,7 @@ impl Library {
             let look = Look { colours: colours.clone(), normal_maps, light: light.clone(), light_colour, skin: skin.clone() };
             Ok(Version { points: count, triangles, parts, tangents, look })
         };
+        // Names of the tables in the data file, in the order of Triangles
         let versions = [version("70k")?, version("140k")?, version("original")?];
 
         let grid = Grid::read(&data, "grid")?;
@@ -186,26 +204,45 @@ impl Library {
             return Err(wrong("the face movement data does not match"));
         }
 
-        let names = data.names("expression_name")?;
-        let at: Vec<[u32; 1]> = data.rows("expression_point")?;
-        let moves: Vec<[f32; 3]> = data.rows("expression_move")?;
-        below("expression point", &at, n)?;
-        let spans = ranges("expression", &data.list("expression_start")?, names.len(), at.len())?;
-        if moves.len() != at.len() || spans.iter().any(|s| at[s.clone()].windows(2).any(|w| w[0] >= w[1])) {
-            return Err(wrong("the expression data does not match"));
+        // Named lists of points with their movements
+        let moves = |kind: &str| -> Result<Vec<(String, Moves)>, Error> {
+            let names = data.names(&format!("{kind}_name"))?;
+            let at: Vec<[u32; 1]> = data.rows(&format!("{kind}_point"))?;
+            let moves: Vec<[f32; 3]> = data.rows(&format!("{kind}_move"))?;
+            below(&format!("{kind} point"), &at, n)?;
+            let spans = ranges(kind, &data.list(&format!("{kind}_start"))?, names.len(), at.len())?;
+            if moves.len() != at.len() || spans.iter().any(|s| at[s.clone()].windows(2).any(|w| w[0] >= w[1])) {
+                return Err(wrong(&format!("the {kind} data does not match")));
+            }
+            Ok(names.into_iter().zip(spans).map(|(name, s)| (name, (at[s.clone()].iter().map(|p| p[0]).collect(), moves[s].to_vec()))).collect())
+        };
+        let expressions: Vec<_> = moves("expression")?.into_iter().map(|(name, (at, moves))| (name, at, moves)).collect();
+        let (names, forms): (Vec<_>, Vec<_>) = moves("form")?.into_iter().unzip();
+        let joy = expressions.iter().find(|e| e.0 == "joy");
+        // The arc is added point by point to `joy`
+        if names != FORMS || !joy.is_some_and(|e| e.1 == forms[FORMS.len() - 1].0) {
+            return Err(wrong("the form data does not match"));
         }
-        let expressions: Vec<_> = names
-            .into_iter()
-            .zip(spans)
-            .map(|(name, s)| (name, at[s.clone()].iter().map(|p| p[0]).collect::<Vec<_>>(), moves[s].to_vec()))
-            .collect();
+        let iris = iris::Irises::read(&data, [colours[2].clone(), image("colour_parts_1")?, image("colour_parts_2")?])?;
+
+        let lids = lids::Lids::read(&data)?;
+        let mut in_iris = vec![false; n];
+        for ((name, _), range) in parts.iter().zip(&versions[2].parts) {
+            if name == "iris" || name == "glint" {
+                for &i in versions[2].triangles[range.clone()].iter().flatten() {
+                    in_iris[i as usize] = true;
+                }
+            }
+        }
 
         // The points to move and the places for tape measures and such are all inside the grid
         let marks: Vec<V3> = data.rows("marks")?;
         let levels: Vec<V3> = data.rows("tape_level")?;
         let inside = points.iter().all(|p| grid.holds(p.map(f64::from)))
             && bones.iter().map(|b| &b.2).chain(&marks).chain(&levels).all(|&p| grid.holds(p))
-            && at.iter().zip(&moves).all(|(&[i], d)| grid.holds(add(points[i as usize].map(f64::from), d.map(f64::from))));
+            && expressions.iter().map(|e| (&e.1, &e.2)).chain(forms.iter().map(|f| (&f.0, &f.1))).all(|(at, moves)| {
+                at.iter().zip(moves).all(|(&i, d)| grid.holds(add(points[i as usize].map(f64::from), d.map(f64::from))))
+            });
         if !inside {
             return Err(wrong("some points are outside the grid"));
         }
@@ -234,6 +271,10 @@ impl Library {
             parts,
             versions,
             expressions,
+            forms,
+            iris,
+            lids,
+            in_iris,
             grid,
             movement,
             breast_grid,
@@ -268,6 +309,25 @@ impl Library {
         Ok(Change { body, parts })
     }
 
+    /// Movement of the points of the irises before they go through the grid, for all points up to the last of them. Empty for eyes of the standard form
+    fn irises(&self, params: &Params) -> Vec<V3> {
+        let mut o = Vec::new();
+        for ((at, moves), share) in self.forms[..FORMS.len() - 1].iter().zip(params.forms()).filter(|f| f.1 != 0.0) {
+            for (&i, d) in at.iter().zip(moves) {
+                let i = i as usize;
+                if o.len() <= i {
+                    o.resize(i + 1, [0.0; 3]);
+                }
+                o[i] = add(o[i], d.map(|v| f64::from(v) * share));
+            }
+        }
+        for (d, p) in o.iter_mut().zip(&self.points).filter(|(d, _)| **d != [0.0; 3]) {
+            let p = p.map(f64::from);
+            d[2] = self.lids.deep(add(p, *d), None) - self.lids.deep(p, None);
+        }
+        o
+    }
+
     /// Bones, with the joint positions after moving
     fn moved_bones(&self, field: &Change) -> Vec<Bone> {
         let places: Vec<V3> = self.bones.iter().map(|&(_, _, p)| add(p, field.at(p))).collect();
@@ -281,12 +341,14 @@ impl Library {
     }
 
     /// Builds only the point and bone positions. Same as `points` and `bones` of [`Library::build`], to the last digit.
-    /// Normals, tangents, UV, triangles, parts, weights and expressions are left empty: they are the same for every body shape or not needed when only positions are used.
+    /// Normals, tangents, UV, triangles, parts, weights and expressions are left empty, and the irises have their standard color: they are the same for every body shape or not needed when only positions are used.
     /// Fast for rebuilding only the positions many times while changing the numbers of one shape
     pub fn build_shape(&self, params: &Params, triangles: Triangles) -> Result<Model, Error> {
         let field = self.change(params)?;
         let version = &self.versions[triangles as usize];
-        let points = self.points[..version.points].iter().map(|p| p.map(f64::from));
+        let irises = self.irises(params);
+        let own = |(i, p): (usize, &[f32; 3])| add(p.map(f64::from), irises.get(i).copied().unwrap_or_default());
+        let points = self.points[..version.points].iter().enumerate().map(own);
         Ok(Model {
             points: points.map(|p| add(p, field.place(p)).map(|v| v as f32)).collect(),
             normals: Vec::new(),
@@ -313,8 +375,9 @@ impl Library {
         let mut points = Vec::with_capacity(n);
         let mut normals = Vec::with_capacity(n);
         let mut tangents = Vec::with_capacity(n);
-        for ((p, v), &[x, y, z, hand]) in self.points[..n].iter().zip(&self.normals[..n]).zip(&version.tangents) {
-            let p = p.map(f64::from);
+        let irises = self.irises(params);
+        for (i, ((p, v), &[x, y, z, hand])) in self.points[..n].iter().zip(&self.normals[..n]).zip(&version.tangents).enumerate() {
+            let p = add(p.map(f64::from), irises.get(i).copied().unwrap_or_default());
             let (moved, turn) = field.turn(p);
             let normal = unit(turn.normal(v.map(f64::from)));
             let along = turn.along([x, y, z].map(f64::from));
@@ -325,15 +388,46 @@ impl Library {
             tangents.push([x, y, z, hand]);
         }
         // Put the destination through the same movement too, so closed eyelids and such do not break when the body shape changes
-        let expression = |(name, at, moves): &(String, Vec<u32>, Vec<[f32; 3]>)| {
+        let arc_share = params.forms()[FORMS.len() - 1];
+        // Before they go through the grid
+        let place = |i: u32| add(self.points[i as usize].map(f64::from), irises.get(i as usize).copied().unwrap_or_default());
+        let expression = |(name, at, moves): &(String, Vec<u32>, Vec<[f32; 3]>)| -> Vec<V3> {
             let count = at.partition_point(|&i| (i as usize) < n);
-            let shift = |(&i, d): (&u32, &[f32; 3])| {
-                let (p, d) = (self.points[i as usize].map(f64::from), d.map(f64::from));
+            let arc = if arc_share != 0.0 && name == "joy" { Some(&self.forms[FORMS.len() - 1].1) } else { None };
+            let eye = self.lids.of(name);
+            let shift = |(k, (&i, d)): (usize, (&u32, &[f32; 3]))| {
+                let more = arc.map_or([0.0; 3], |a| a[k].map(|v| arc_share * f64::from(v)));
+                let mut d = add(d.map(f64::from), more);
+                // An iris that is not in its own place has another depth there
+                if self.in_iris[i as usize] && irises.get(i as usize).is_some_and(|&off| off != [0.0; 3]) {
+                    let p = place(i);
+                    d[2] = self.lids.deep(add(p, d), eye) - self.lids.deep(p, None);
+                }
+                d
+            };
+            at[..count].iter().zip(moves).enumerate().map(shift).collect()
+        };
+        let through = |((name, at, _), moves): (&(String, Vec<u32>, Vec<[f32; 3]>), Vec<V3>)| {
+            let moved = |(&i, d): (&u32, V3)| {
+                let p = place(i);
                 let (from, to) = (field.at(p), field.at(add(p, d)));
                 std::array::from_fn(|c| (d[c] + to[c] - from[c]) as f32)
             };
-            Expression { name: name.clone(), points: at[..count].to_vec(), moves: at[..count].iter().zip(moves).map(shift).collect() }
+            let (points, moves) = at.iter().zip(moves).filter(|(_, d)| *d != [0.0; 3]).map(|(i, d)| (*i, moved((i, d)))).unzip();
+            Expression { name: name.clone(), points, moves }
         };
+        let expressions = self.expressions.iter().map(|e| through((e, expression(e)))).collect();
+        let mut look = version.look.clone();
+        look.colours[2] = self.iris.paint(params.iris_detail(), params.irises())?;
+        // Without highlights their part stays, with no triangles
+        let (mut triangles, mut parts) = (Vec::with_capacity(version.triangles.len()), Vec::new());
+        for ((name, picture), range) in std::iter::zip(&self.parts, &version.parts) {
+            let start = triangles.len();
+            if name != "glint" || params.highlight() {
+                triangles.extend_from_slice(&version.triangles[range.clone()]);
+            }
+            parts.push(Part { name: name.clone(), picture: *picture, triangles: start..triangles.len() });
+        }
         Ok(Model {
             points,
             normals,
@@ -341,15 +435,13 @@ impl Library {
             shade: self.shade[..n].to_vec(),
             tangents,
             uv: self.uv[..n].to_vec(),
-            triangles: version.triangles.clone(),
-            parts: std::iter::zip(&self.parts, &version.parts)
-                .map(|((name, picture), range)| Part { name: name.clone(), picture: *picture, triangles: range.clone() })
-                .collect(),
+            triangles,
+            parts,
             bones: self.moved_bones(&field),
             bone_index: self.bone_index[..n].to_vec(),
             bone_weight: self.bone_weight[..n].to_vec(),
-            expressions: self.expressions.iter().map(expression).collect(),
-            look: version.look.clone(),
+            expressions,
+            look,
             params: params.clone(),
         })
     }

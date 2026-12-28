@@ -1,6 +1,7 @@
 //! Converts a small made-up model and reads it back to check. No data file needed
 
 use body_convert::{glb, matcap_files, vrm1, Commercial, Credit, Error, Meta, Modification, Options, Permission, Who};
+use body_gen::capi::{body_gen_table, Built};
 use body_gen::{Bone, Expression, Image, Look, Model, Params, Part, Picture, Skin, Twist};
 use serde_json::{json, Value};
 
@@ -208,6 +209,19 @@ fn without_the_inner_its_picture_is_left_out() {
     assert!(["shadeMultiplyTexture", "rimMultiplyTexture"].iter().all(|k| body["extensions"]["VRMC_materials_mtoon"][k].is_null()));
 }
 
+/// The other movements of the eyes are divided too. In VRM each can be called for both eyes and for one, and the ones that move the lids stop the blink
+#[test]
+fn every_movement_of_the_eyes_can_be_used_on_one_side() {
+    let mut m = model();
+    m.expressions.extend(["half", "shrink"].map(|name| Expression { name: name.into(), points: vec![5, 6, 8, 11], moves: vec![[0.0, 0.0, 0.01]; 4] }));
+    let r = read(&vrm1(&m, &meta(), &Options::default()).unwrap());
+    let custom = r.json["extensions"]["VRMC_vrm"]["expressions"]["custom"].as_object().unwrap();
+    assert_eq!(custom.keys().collect::<Vec<_>>(), ["half", "halfLeft", "halfRight", "shrink", "shrinkLeft", "shrinkRight", "smile"]);
+    let binds = |name: &str| custom[name]["morphTargetBinds"].as_array().unwrap().iter().map(|b| b["index"].as_u64().unwrap() as usize).collect::<Vec<_>>();
+    assert_eq!((binds("half"), binds("halfRight")), (vec![r.target("halfLeft"), r.target("halfRight")], vec![r.target("halfRight")]));
+    assert!(custom.iter().all(|(name, e)| e.get("overrideBlink").is_some() == name.starts_with("half")));
+}
+
 #[test]
 fn vrm_has_bones_expressions_and_conditions() {
     let r = read(&vrm1(&model(), &meta(), &Options::default()).unwrap());
@@ -315,6 +329,25 @@ fn a_broken_model_is_an_error() {
     }
 }
 
+/// Without light the GLB skin keeps a reddish shadow color, and full light brings it up to the front color, on head and body alike
+#[test]
+fn glb_skin_goes_from_the_shadow_colour_to_the_front_colour() {
+    let mut m = model();
+    m.look.skin.matcap = png(16, png::ColorType::Rgb, &[250, 244, 240]);
+    m.look.skin.shadow = [0.945, 0.855, 0.85];
+    let json = read(&glb(&m, None, &Options::default()).unwrap()).json;
+    let linear = |v: f64| ((v + 0.055) / 1.055).powf(2.4);
+    let front = [250.0, 244.0, 240.0].map(|v| linear(v / 255.0));
+    let (body, head) = (&json["materials"][0], &json["materials"][1]);
+    for k in 0..3 {
+        let (kept, lit) = (body["emissiveFactor"][k].as_f64().unwrap(), body["pbrMetallicRoughness"]["baseColorFactor"][k].as_f64().unwrap());
+        assert!((kept + lit - front[k]).abs() < 0.04 && lit > 0.1 && kept > 0.5 * front[k], "{k} {kept} {lit}");
+    }
+    let kept = |m: &Value| [0, 1, 2].map(|k| m["emissiveFactor"][k].as_f64().unwrap());
+    assert!(kept(body)[0] > kept(body)[1] && kept(body) == kept(head));
+    assert_eq!(body["extensions"]["KHR_materials_specular"]["specularFactor"], 0);
+}
+
 /// Points with shadow share 1 take that direction in VRM, unchanged by expressions, with a flat normal map. GLB keeps the original normals and holds shadow directions in a separate table
 #[test]
 fn the_shadow_is_evened_in_the_vrm_only() {
@@ -371,4 +404,34 @@ fn the_copyright_is_written_in_the_common_place() {
     assert_eq!(at(vrm1(&model(), &meta(), &Options::default()).unwrap()), None);
     let with = Meta { copyright: Some("表示".into()), ..meta() };
     assert_eq!(at(vrm1(&model(), &with, &Options::default()).unwrap()), Some(json!("表示")));
+}
+
+/// The library itself, its C tables and the GLB name and move the same things
+#[test]
+fn the_movements_of_the_library_are_those_of_the_glb() {
+    let (m, r) = (model(), read(&glb(&model(), None, &Options::default()).unwrap()));
+    let list = m.movements();
+    let names: Vec<&str> = list.iter().map(|e| e.name.as_str()).collect();
+    assert_eq!(r.face()["extras"]["targetNames"], json!(names));
+    assert!(names.contains(&"blinkRight") && names.ends_with(&["lookLeft", "lookRight", "lookUp", "lookDown"]) && !names.contains(&"blink"));
+    let (left, right) = (&list[r.target("blinkLeft")], &list[r.target("blinkRight")]);
+    assert!(left.points.iter().all(|&i| m.points[i as usize][0] > 0.0) && right.points.iter().all(|&i| m.points[i as usize][0] <= 0.0));
+    assert_eq!(left.points.len() + right.points.len(), m.expressions.iter().find(|e| e.name == "blink").unwrap().points.len());
+
+    let built = Built::from(m);
+    let table = |name: &std::ffi::CStr| {
+        let mut rows = 0;
+        let at = unsafe { body_gen_table(&built, name.as_ptr(), &mut rows) };
+        assert!(!at.is_null(), "{name:?}");
+        (at, rows)
+    };
+    let (at, _) = table(c"movement_name");
+    assert_eq!(unsafe { std::ffi::CStr::from_ptr(at.cast()) }.to_str().unwrap(), names.join("\n"));
+    let (at, rows) = table(c"movement_start");
+    let start = unsafe { std::slice::from_raw_parts(at.cast::<u32>(), rows) };
+    assert!(start.windows(2).map(|w| (w[1] - w[0]) as usize).eq(list.iter().map(|e| e.points.len())));
+    let (at, rows) = table(c"movement_point");
+    assert_eq!(unsafe { std::slice::from_raw_parts(at.cast::<u32>(), rows) }, list.iter().flat_map(|e| e.points.clone()).collect::<Vec<_>>());
+    let (at, rows) = table(c"movement_move");
+    assert_eq!(unsafe { std::slice::from_raw_parts(at.cast::<[f32; 3]>(), rows) }, list.iter().flat_map(|e| e.moves.clone()).collect::<Vec<_>>());
 }

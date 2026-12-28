@@ -6,15 +6,15 @@ use std::fmt;
 use std::ops::Range;
 use std::sync::Arc;
 
-/// Triangle count. `T70k` if nothing is chosen
+/// How fine the mesh is. `Light` if nothing is chosen. The counts change a little from version to version
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Triangles {
-    /// Within 70k, plus thin parts such as eyebrows and eyelashes, and the points that are kept. About 83k in total
+    /// Reduced to about 80,000 triangles, thin parts such as eyebrows and eyelashes included
     #[default]
-    T70k,
-    /// Within 140k, plus the same. About 155k in total
-    T140k,
-    /// Original mesh, not reduced (about 530k: about 430k skin, the rest parts such as eyes)
+    Light,
+    /// Reduced less: about 150,000 triangles. Not related to the standard body
+    Standard,
+    /// The mesh as made, not reduced: about 530,000 triangles
     Original,
 }
 
@@ -59,7 +59,7 @@ pub struct Expression {
     pub moves: Vec<[f32; 3]>,
 }
 
-/// One PNG image. The contents are the same for everyone, so copying does not add up
+/// One PNG image. People with the same irises share the contents, so copying does not add up
 #[derive(Clone, PartialEq)]
 pub struct Image {
     /// Contents of the PNG file. Can be put into GLB and the like as is
@@ -84,7 +84,7 @@ impl fmt::Debug for Image {
     }
 }
 
-/// Images and materials. The same for everyone (only the normal maps differ by triangle count).
+/// Images and materials. The same for everyone, except that the items of the irises change the picture with the eyes (only the normal maps differ by triangle count).
 ///
 /// For the body and head, `colours` multiplies the skin color ([`Skin`]). White areas stay plain skin. The body image has only the underwear color, so without it you get skin without underwear.
 /// Parts such as eyes are drawn in the `colours` color without shading.

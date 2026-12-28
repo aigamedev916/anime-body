@@ -3,7 +3,7 @@
 use crate::paint::{self, linear, Colour, Rgb};
 use crate::parts::{self, Skin};
 use crate::{Error, Options};
-use body_gen::Model;
+use body_gen::{Model, EYES};
 use serde_json::{json, Map, Value};
 
 /// Who may use it as an avatar
@@ -155,12 +155,13 @@ const fn preset(name: &'static str, of: &'static [(&'static str, f32)]) -> Prese
 /// Expressions with names fixed by VRM. The emotions and surprise combine the eye, brow and mouth movements of this model
 const PRESETS: [Preset; 17] = [
     // Smiles with eyes closed, so blink and gaze are blocked. The mouth smiles too, so mouth movement is weakened
-    Preset { name: "happy", of: &[("joy", 1.0), ("soft", 1.0), ("smile", 1.0)], stops: &["overrideBlink", "overrideLookAt", "overrideMouth"] },
-    preset("angry", &[("frown", 1.0)]),
-    preset("sad", &[("worry", 1.0)]),
+    Preset { name: "happy", of: &[("joyLeft", 1.0), ("joyRight", 1.0), ("soft", 1.0), ("smile", 1.0)], stops: &["overrideBlink", "overrideLookAt", "overrideMouth"] },
+    // Lids already lowered would close too far with a blink on top
+    Preset { name: "angry", of: &[("glareLeft", 1.0), ("glareRight", 1.0), ("frown", 1.0)], stops: &["overrideBlink"] },
+    Preset { name: "sad", of: &[("droopLeft", 1.0), ("droopRight", 1.0), ("worry", 1.0)], stops: &["overrideBlink"] },
     Preset { name: "relaxed", of: &[("soft", 1.0), ("smile", 0.5)], stops: &["overrideMouth"] },
     // Blinking while wide-eyed would not close the eyes fully
-    Preset { name: "surprised", of: &[("wide", 1.0), ("raise", 1.0)], stops: &["overrideBlink"] },
+    Preset { name: "surprised", of: &[("wideLeft", 1.0), ("wideRight", 1.0), ("raise", 1.0)], stops: &["overrideBlink"] },
     preset("aa", &[("a", 1.0)]),
     preset("ih", &[("i", 1.0)]),
     preset("ou", &[("u", 1.0)]),
@@ -210,12 +211,20 @@ pub(crate) fn write(model: &Model, meta: &Meta, options: &Options) -> Result<Vec
     }
     // Movements that alone make up a fixed-name expression are already included
     let alone = |name: &str| PRESETS.iter().any(|p| matches!(p.of, [(only, _)] if *only == name));
-    let custom: Map<String, Value> = places
-        .movements
-        .iter()
-        .filter(|m| !alone(m))
-        .filter_map(|m| Some((m.clone(), json!({ "morphTargetBinds": [bind(m, 1.0)?] }))))
-        .collect();
+    let one = |name: &str| Some(json!({ "morphTargetBinds": [bind(name, 1.0)?] }));
+    let mut custom: Map<String, Value> = places.movements.iter().filter(|m| !alone(m)).filter_map(|m| Some((m.clone(), one(m)?))).collect();
+    for eye in EYES.iter().filter(|e| **e != "blink") {
+        let sides = ["Left", "Right"].map(|side| format!("{eye}{side}"));
+        if let (Some(left), Some(right)) = (bind(&sides[0], 1.0), bind(&sides[1], 1.0)) {
+            custom.insert((*eye).to_owned(), json!({ "morphTargetBinds": [left, right] }));
+            // Blinking on top of another movement of the lids would close the eye too far or not fully. The iris alone does not matter
+            if *eye != "shrink" {
+                for name in [*eye, &sides[0], &sides[1]] {
+                    custom[name]["overrideBlink"] = json!("blend");
+                }
+            }
+        }
+    }
 
     let mut vrm = json!({
         "specVersion": "1.0", "meta": meta, "humanoid": { "humanBones": bones },
@@ -236,7 +245,7 @@ pub(crate) fn write(model: &Model, meta: &Meta, options: &Options) -> Result<Vec
     let shade: Rgb = std::array::from_fn(|k| (colour.least[k] - colour.mean[k] * (1.0 - linear(s.shadow[k]))).max(0.0));
     let rest = file.image("matcap_rest", colour.rest(s.shadow)?);
     let head_painted = file.image("colour_head_lit", colour.head(model, colour.least, colour.front)?);
-    let head = file.image("colour_head", model.look.colours[1].png.to_vec());
+    let head = file.image("colour_head", paint::head_picture(model)?);
     let normals = [0, 1].map(|k| file.image(["normal_body", "normal_head"][k], model.look.normal_maps[k].png.to_vec()));
     let inner = options.inner.then(|| file.image("colour_inner", model.look.colours[0].png.to_vec()));
     for (skin, normal) in [Skin::Body, Skin::Head].into_iter().zip(normals) {

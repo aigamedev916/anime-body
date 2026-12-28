@@ -8,8 +8,8 @@
 #include <stdlib.h>
 
 /* Credit required for models made from the bundled data, and where the full terms of use are */
-#define CREDIT "3D model: anime-body (Model Data Terms 1.0) https://github.com/aigamedev916/anime-body"
-#define TERMS "https://github.com/aigamedev916/anime-body/blob/v0.1.0/LICENSE-MODEL.md"
+#define CREDIT "3D model: anime-body (Model Data Terms 1.1) https://github.com/aigamedev916/anime-body"
+#define TERMS "https://github.com/aigamedev916/anime-body/blob/v0.2.0/LICENSE-MODEL.md"
 
 static int failed(const char *why)
 {
@@ -39,7 +39,7 @@ int main(int count, char **words)
     if (!library)
         return failed(body_gen_error());
     params = body_gen_params_new();
-    model = body_gen_build(library, params, BODY_GEN_70K);
+    model = body_gen_build(library, params, BODY_GEN_LIGHT);
     if (!model)
         return failed(body_gen_error());
 

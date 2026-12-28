@@ -60,7 +60,7 @@ int main(int count, char **words)
             return failed();
     }
 
-    model = body_gen_build(library, params, BODY_GEN_70K);
+    model = body_gen_build(library, params, BODY_GEN_LIGHT);
     if (!model)
         return failed();
     place = body_gen_table(model, "points", &points);

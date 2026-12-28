@@ -122,7 +122,7 @@ function clear(rings, moved, bones, frame, joint, place, sign) {
   }
   return need * 180 / Math.PI;
 }
-/** Point numbers room looks at. Chosen by bone weights only, so the same for any body. Even on finer meshes, only the leading points shared with 70k (same angles, no extra time) */
+/** Point numbers room looks at. Chosen by bone weights only, so the same for any body. Even on finer meshes, only the leading points shared with the light one (same angles, no extra time) */
 function limbsOf(s) {
   const limbs = { left: [[], [], []], right: [[], [], []] }, body = [], belly = [], part = s.bone_name.map((n) => {
     const side = /^(left|right)/.exec(n)?.[0], own = n.slice(side?.length ?? 0).replace(/(Twist|Swing)\d$/, "");
