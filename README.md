@@ -2,7 +2,9 @@
 
 [日本語](README.ja.md)
 
-Libraries, and a browser page that you run on your own computer, that make anime-style 3D human body models from numbers such as height, girths and face width. Models come with bones, expressions and textures. Your program can use them directly, or save them as GLB or VRM 1.0.
+Libraries, and a browser page, that make anime-style 3D human body models from numbers such as height, girths and face width. Models come with bones, expressions and textures. Your program can use them directly, or save them as GLB or VRM 1.0.
+
+**Try it in your browser: <https://anime-body.pages.dev/>**
 
 - The standard body in this version is female; a male one is planned
 - The same numbers always give the same model
@@ -21,9 +23,13 @@ Libraries, and a browser page that you run on your own computer, that make anime
 |Images|Color images: up to 4096 px each for the body and the head, 2048 px for the eyes and other small parts. The skin also has normal maps|
 |Expressions|Blinking, mouth shapes, emotions, half-closed eyes and more, each eye by itself if needed. VRM files use the standard VRM expression names, and can also move the gaze|
 |What you can change|The body (height from 144 to 180 cm, girths, arm and leg length and more), the face, the form of the eyes and the iris color. [body_gen](body_gen/README.md) lists the items and their ranges|
-|What you need|For the page or JavaScript, a browser and a simple file server. For Rust or C, the Rust toolchain|
+|What you need|For the online page, only a browser. To run the page on your own computer or to use JavaScript, a browser and a simple file server. For Rust or C, the Rust toolchain|
 
 ## Try it in the browser
+
+Open <https://anime-body.pages.dev/>. There is nothing to install.
+
+### Run it on your own computer
 
 This does not need Rust. Download `body_gen.bin`, `body_convert.wasm` and `clothes.glb` from the [release](https://github.com/aigamedev916/anime-body/releases/tag/v0.2.0), make a folder `web/lib/` and put them there. The example uses Python 3, but any static file server works. Opening `index.html` directly does not.
 
